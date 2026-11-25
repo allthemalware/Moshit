@@ -780,3 +780,7 @@ aligns to clean placements). That clears the three glitch families that were on
 the bench along with every matte source originally planned; the engine now spans
 codec-domain mosh, pixel/raw finishing, motion transfer, compositing with
 luma/alpha/motion/chroma mattes, and nested sequences.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
