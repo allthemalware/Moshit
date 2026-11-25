@@ -212,7 +212,8 @@ def test_pixel_sort_by_hue_changes_order(built):
 PERMS = [(0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)]
 
 
-def _recurse_ref(img, iterations, sx, sy, swap, decay):
+def _recurse_ref(img, iterations, shift_x, shift_y, swap, decay):
+    sx, sy = shift_x, shift_y
     H, W = len(img), len(img[0])
     cur = [[[float(c) for c in px] for px in row] for row in img]
     perm = PERMS[swap]
