@@ -6,11 +6,13 @@
     moshit flow ...                  appearance-free optical-flow motion transfer
     moshit demo-project ...          end-to-end non-destructive project demo
     moshit render-project p.json     render a saved project
+    moshit ec ...                    mosh marked spans of an EffectCraft comp
     moshit selftest                  pure-Python checks (no ffmpeg needed)
 """
 from __future__ import annotations
 
 import argparse
+import os
 import struct
 import sys
 import tempfile
@@ -307,6 +309,30 @@ def cmd_render_project(args) -> int:
             print("  (source audio muxed for clean clips)")
         elif not args.no_audio:
             print("  (no source audio found to mux)")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# ec  (EffectCraft round trip driven by "mosh:" markers)
+# --------------------------------------------------------------------------- #
+
+def cmd_ec(args) -> int:
+    from .effectcraft import bridge
+    from .effectcraft.client import EffectCraftError, Session
+    from .effectcraft.markers import MarkerError
+
+    if args.ffmpeg:                     # honoured by FFmpeg() via the environment
+        os.environ["FFMPEG_BIN"] = args.ffmpeg
+    if args.ffprobe:
+        os.environ["FFPROBE_BIN"] = args.ffprobe
+    session = Session(project=args.project, bridge_port=args.bridge, cli=args.cli)
+    try:
+        bridge.run(session, args.comp,
+                   out_dir=Path(args.out_dir) if args.out_dir else None,
+                   dry_run=args.dry_run)
+    except (EffectCraftError, MarkerError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -1185,6 +1211,25 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-audio", action="store_true",
                     help="do not mux source audio into the export")
     sp.set_defaults(func=cmd_render_project)
+
+    sp = sub.add_parser("ec",
+                        help="mosh spans of an EffectCraft comp marked with "
+                             "'mosh:' markers")
+    target = sp.add_mutually_exclusive_group(required=True)
+    target.add_argument("--project", help="EffectCraft project file (edited in place)")
+    target.add_argument("--bridge", type=int, metavar="PORT",
+                        help="control port of a running EffectCraft "
+                             "(effectcraft --control PORT)")
+    sp.add_argument("--comp", default=None,
+                    help="composition name (default: the active one)")
+    sp.add_argument("--out-dir", default=None,
+                    help="where renders go (default: 'Moshit Renders' next to the "
+                         "project; required with --bridge)")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="list what would be moshed and exit")
+    sp.add_argument("--cli", default="effectcraft-cli",
+                    help="effectcraft-cli binary (default: effectcraft-cli)")
+    sp.set_defaults(func=cmd_ec)
 
     sp = sub.add_parser("selftest", help="pure-Python checks (no ffmpeg)")
     sp.set_defaults(func=cmd_selftest)
