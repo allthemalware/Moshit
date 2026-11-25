@@ -517,6 +517,148 @@ pytest
 
 CI (GitHub Actions) runs both on every push and PR across Python 3.11–3.12.
 
+## EffectCraft
+
+Moshit works with the EffectCraft compositor in two ways: a pack of
+pixel-domain effects that run inside EffectCraft itself, and a bridge that sends
+marked stretches of an EffectCraft composition through Moshit's codec-domain
+mosh and puts the result back. The plug-ins need a Rust toolchain to build; the
+bridge needs EffectCraft's `effectcraft-cli` on your `PATH`, plus FFmpeg as
+usual.
+
+### The plug-in pack
+
+`effectcraft-plugin/` holds Moshit's pixel effects — RGB shift, pixelate, noise,
+pixel sort, RGB recurse and RGB iterative shift — plus a new block-motion effect,
+Flow Mosh, as EffectCraft plug-ins: sandboxed WebAssembly modules written in
+Rust. They show up in EffectCraft under the **Moshit** category. Because a
+plug-in only ever sees decoded pixels, it can imitate a mosh for one frame step
+but cannot do the real thing — dropping keyframes and carrying motion across
+cuts needs the compressed video, which is what the bridge below is for. How to
+build, install and write plug-ins, and every effect's parameters, are in
+[`effectcraft-plugin/README.md`](effectcraft-plugin/README.md).
+
+### The `moshit ec` bridge
+
+`moshit ec` is an export, mosh, re-import round trip driven by markers. In
+EffectCraft, add a **composition marker** (or a **layer marker**) and write an
+instruction in its comment:
+
+```
+mosh: <mode> key=value key=value ...
+```
+
+`mosh` is not case-sensitive and the space after the colon is optional. `<mode>`
+is a Moshit mode name from the codec-domain list in `python -m moshit.cli modes`
+(`iframe_removal`, `motion_splice`, `bitrot`, …; the pixel and raw effects are
+not accepted here; the plug-in pack ports some of them instead). Everything after the mode is
+split like a shell command line, so quote values that contain spaces:
+`motion="Clip B"`. Every token must be `key=value`, and a key may appear only
+once.
+
+Four keys are reserved for the bridge. Every other pair is a parameter of the
+mode, checked and converted exactly as `--param key=value` is on the command line
+(yes/no parameters take `1`, `true`, `yes`, `on` or `y`, and `0`, `false`, `no`,
+`off` or `n`).
+
+| key | meaning |
+|-----|---------|
+| `motion=<layer>` | name of a layer to render on its own and use as the motion source. Modes that take one (`motion_splice`, `motion_weave`) need it; their `source` is set to it automatically |
+| `map=<layer>`    | name of a layer to use as a luma track matte on the result: white is moshed, black is the original. The map layer stays hidden |
+| `pre=<seconds>`  | lead-in rendered before the marker (default 0.5) |
+| `dur=<seconds>`  | length of the span after the marker; overrides the marker's own duration |
+
+```
+mosh: iframe_removal
+mosh: iframe_removal keep_every=4 pre=1
+mosh: motion_splice motion="Clip B" dur=2
+mosh: bitrot intensity=0.4 hits=10 map=Matte
+```
+
+A marker at time `t` covers the span from `t - pre` (not before 0) to `t` plus a
+length, clamped to the composition. The length is `dur` if given, else the
+marker's own duration if it has one, else the time up to the next `mosh:` marker
+(on the composition or any layer), else 2 seconds. A marker with nothing after
+it is skipped.
+
+**What it does.** For each span, in time order, the bridge:
+
+1. deletes an earlier result layer of the same name, and hides the other result
+   layers and the `map` layer, so results never feed into later renders;
+2. renders the span from EffectCraft as ProRes 4444 in two parts split at the
+   marker: the lead-in `[t - pre, t]` and the span proper `[t, end]`. They are
+   separate files because Moshit encodes each clip with one leading keyframe —
+   only a clip boundary gives a mode like `iframe_removal` a keyframe to drop.
+   With `motion=` the motion layer is also rendered on its own (soloed) over
+   `[t, end]`;
+3. moshes with Moshit's usual pipeline, applying the mode to the second part, and
+   exports ProRes at the composition's size and frame rate;
+4. imports the result and adds it as a new layer on top of the stack, starting at
+   the span's start, named `[moshit] <mode> @ <t>s` (for example
+   `[moshit] iframe_removal @ 2.50s`); with `map=`, sets the map layer as its
+   luma track matte;
+5. puts the switches it changed back.
+
+The original layers are left as they were, except that a `map` layer stays
+hidden. Running `moshit ec` again replaces the
+result layers with the same name instead of stacking new ones; if you move a
+marker or change its mode the name changes too, so delete the old result layer
+yourself. Layers named `[moshit] …` are never treated as sources and their
+markers are ignored.
+
+When a span has a lead-in, `iframe_removal` defaults to `keep_first=false` in the
+bridge, since the whole point is to bleed the lead-in across the marker. Set
+`keep_first=true` in the marker to override it. With `pre=0`, or a marker at 0 s,
+there is no lead-in and the mode's own default applies.
+
+**On a saved project.** EffectCraft does not need to be running:
+
+```sh
+python -m moshit.cli ec --project show.ecproj
+```
+
+This edits the project file in place (it is saved after each span) and writes the
+renders to a `Moshit Renders/` folder next to it. Work on a copy if you want to
+keep the original file as it is.
+
+**On the running app.** Start EffectCraft with its control port open, then point
+Moshit at it:
+
+```sh
+effectcraft --control 9877
+python -m moshit.cli ec --bridge 9877 --out-dir ~/mosh-renders
+```
+
+The result layers are added to the project open in the app; Moshit does not save
+it, so save from EffectCraft. `--out-dir` is required here. **The control port
+has no authentication** — anything that can reach it can drive the app — so
+start EffectCraft with `--control` only while you are using the bridge.
+
+Other options:
+
+- `--comp NAME` — the composition to use (default: the active one).
+- `--out-dir DIR` — where renders go (default: `Moshit Renders/` beside the
+  project).
+- `--dry-run` — check every marker and list what would be moshed, one line per
+  span, without rendering anything or changing the project:
+  `iframe_removal  source=comp  span=2.00-4.00s  -> [moshit] iframe_removal @ 2.50s`.
+- `--cli PATH` — the `effectcraft-cli` binary to use (default: `effectcraft-cli`
+  from your `PATH`).
+- `--ffmpeg` / `--ffprobe` — the usual global options; give them before `ec`.
+
+All markers are checked before anything is rendered. An unknown mode, a
+parameter the mode does not have, a bad value, or a `motion` / `map` that names
+no layer stops the run with `error: marker at 2.50s (comp): …` and exit status
+2. If there are no `mosh:` markers it prints `no mosh markers found`.
+
+**Outputs.** `Moshit Renders/` (or `--out-dir`) gets, per span, `<name>.pre.mov`,
+`<name>.post.mov`, `<name>.motion.mov` (with `motion=`) and the result
+`<name>.mov`, where `<name>` is the result layer's name made filesystem-safe
+(anything other than letters, digits, `.`, `_` and `-` becomes `_`) —
+`moshit_iframe_removal_2.50s` for the layer named above. The intermediate files
+are left in place; files from an earlier run of the same span are overwritten.
+Each `effectcraft-cli` call, renders included, is cut off after 15 minutes.
+
 ## Architecture
 
 ```
@@ -529,9 +671,11 @@ moshit/
     motion_splice.py, iframe_removal.py, …   (one file per effect)
   engine.py     MoshEngine: normalize -> mosh -> write -> bake/export
   project.py    non-destructive project model + JSON persistence
+  effectcraft/  EffectCraft bridge: `mosh:` markers, render, re-import (moshit ec)
   cli.py        the command-line tool
   gui/          PySide6 desktop app (controller, widgets, ffmpeg preview)
 run_gui.py      GUI launcher
+effectcraft-plugin/   Rust/WebAssembly plug-ins for EffectCraft (own README)
 ```
 
 The engine is completely independent of the GUI and has no third-party Python
