@@ -577,10 +577,30 @@ class FFmpeg:
                 parts.append(f"[hd{i}]split=3[fo{i}][ff{i}][fm{i}]")
                 parts.append(f"[fm{i}]{mc}[fmk{i}]")
                 if mode == "source":
-                    parts.append(f"[ff{i}]format=yuva420p[ffa{i}]")
-                    parts.append(f"[ffa{i}][fmk{i}]alphamerge[isl{i}]")
+                    # Mirror the raw path (gate_island/overlay_spill): the FX
+                    # see the matte-cut island with black outside it (alpha
+                    # alone isn't enough -- RGB filters convert to gbrp and read
+                    # the colour still sitting under alpha 0), and the result
+                    # shows where the matte is bright or the FX spilled
+                    # non-black content beyond it.
+                    parts.append(f"[fmk{i}]split[fmi{i}][fmo{i}]")
+                    parts.append(f"[ff{i}]format=gbrp[ffr{i}]")
+                    parts.append(f"[fmi{i}]format=gray,format=gbrp[fmr{i}]")
+                    parts.append(f"[ffr{i}][fmr{i}]blend=all_mode=multiply,"
+                                 f"format=yuv420p[isl{i}]")
                     parts.append(f"[isl{i}]" + ",".join(fx)
-                                 + f",format=yuva420p[fxm{i}]")
+                                 + f",format=gbrp[fxo{i}]")
+                    parts.append(f"[fxo{i}]split[fxv{i}][fxs{i}]")
+                    parts.append(f"[fxs{i}]extractplanes=r+g+b"
+                                 f"[sr{i}][sg{i}][sb{i}]")
+                    parts.append(f"[sr{i}][sg{i}]blend=all_mode=lighten[srg{i}]")
+                    parts.append(f"[srg{i}][sb{i}]blend=all_mode=lighten,"
+                                 f"lut=c0='if(gt(val,6),255,0)'[spl{i}]")
+                    parts.append(f"[fmo{i}]format=gray,"
+                                 f"lut=c0='if(gt(val,127),255,0)'[mth{i}]")
+                    parts.append(f"[spl{i}][mth{i}]blend=all_mode=lighten[shw{i}]")
+                    parts.append(f"[fxv{i}]format=yuva420p[fxa{i}]")
+                    parts.append(f"[fxa{i}][shw{i}]alphamerge[fxm{i}]")
                 else:                              # confine
                     parts.append(f"[ff{i}]" + ",".join(fx)
                                  + f",format=yuva420p[fxc{i}]")
@@ -694,12 +714,15 @@ class FFmpeg:
                 parts.append(f"[acc{i}][lay{i}]overlay=eof_action=pass[acc{i + 1}]")
             else:
                 fm = BLEND_MODES[mode]
+                # The accumulator feeds both the blend and the overlay beneath
+                # it, and an ffmpeg pad can only be consumed once: split it.
+                parts.append(f"[acc{i}]split[ab{i}][ao{i}]")
                 parts.append(f"[lay{i}]split[lz{i}][la{i}]")
                 parts.append(f"[la{i}]alphaextract[am{i}]")
                 parts.append(f"[lz{i}]format=yuv420p[lr{i}]")
-                parts.append(f"[acc{i}][lr{i}]blend=all_mode={fm}[bl{i}]")
+                parts.append(f"[ab{i}][lr{i}]blend=all_mode={fm}[bl{i}]")
                 parts.append(f"[bl{i}][am{i}]alphamerge[bm{i}]")
-                parts.append(f"[acc{i}][bm{i}]overlay=eof_action=pass[acc{i + 1}]")
+                parts.append(f"[ao{i}][bm{i}]overlay=eof_action=pass[acc{i + 1}]")
         final = f"[acc{len(layers)}]"
         inputs: List[str] = []
         for lay in layers:

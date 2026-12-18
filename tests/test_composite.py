@@ -3,6 +3,8 @@ import shutil
 
 import pytest
 
+from moshit.ffmpeg import BLEND_MODES
+
 pytestmark = pytest.mark.skipif(
     not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
     reason="ffmpeg/ffprobe not on PATH")
@@ -90,3 +92,44 @@ def test_single_track_keeps_fast_path(project, engine, make_clip, tmp_path, prob
     out = tmp_path / "f.avi"
     r = project.render(engine, out)
     assert r["frames"] == 24 and probe.dims(out) == "160x120"
+
+
+def _stack(project, engine, make_clip, colors, blend):
+    """One clip per track, bottom to top; every track above the first uses
+    *blend*."""
+    for i, color in enumerate(colors):
+        m = project.import_media(engine, make_clip(f"{color}.mp4", color=color),
+                                 label=color, role="main")
+        track = "main" if i == 0 else project.add_track().id
+        c = project.add_clip(m.id, track)
+        if i:
+            c.blend_mode = blend
+    return project
+
+
+@pytest.mark.parametrize("ntracks", [2, 3])
+@pytest.mark.parametrize("blend", sorted(BLEND_MODES))
+def test_blend_modes_render_multi_track(project, engine, make_clip, tmp_path,
+                                        probe, blend, ntracks):
+    # every blend mode must render with two and three stacked tracks
+    _stack(project, engine, make_clip, ["red", "green", "blue"][:ntracks], blend)
+    out = tmp_path / f"{blend}{ntracks}.avi"
+    r = project.render(engine, out)
+    assert r["frames"] == 24 and probe.dims(out) == "160x120"
+
+
+def test_blend_three_tracks_sees_whole_stack(project, engine, make_clip,
+                                            tmp_path, probe):
+    # the top blend must see the composite of both tracks below it, so adding a
+    # red bottom track under green+blue has to change the result
+    from moshit.project import Project
+    _stack(project, engine, make_clip, ["red", "green", "blue"], "screen")
+    three = tmp_path / "s3.avi"
+    project.render(engine, three)
+    pair = Project(name="pair", config=engine.config,
+                   assets_dir=str(tmp_path / "pair"))
+    _stack(pair, engine, make_clip, ["green", "blue"], "screen")
+    two = tmp_path / "s2.avi"
+    pair.render(engine, two)
+    a, b = probe.pixel(three, 12, 80, 60), probe.pixel(two, 12, 80, 60)
+    assert max(abs(x - y) for x, y in zip(a, b)) > 40
